@@ -1,0 +1,69 @@
+name: Robo Imóveis
+
+on:
+  schedule:
+    # Segunda, quarta e sexta às 08:00 de Brasília (11:00 UTC). O GitHub usa sempre UTC
+    # e pode atrasar alguns minutos.
+    - cron: "0 11 * * 1,3,5"
+  workflow_dispatch:            # permite rodar manualmente em Actions > Run workflow
+    inputs:
+      baseline:
+        description: "Primeira execução? (registra os anúncios existentes sem listar como novidades)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write               # necessário para salvar o histórico (robo_imoveis.db) no repositório
+
+concurrency:
+  group: robo-imoveis
+  cancel-in-progress: false
+
+jobs:
+  rodar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: |
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+          sudo apt-get install -y xvfb
+
+      - name: Rodar o Robo Imóveis
+        env:
+          EMAIL_REMETENTE: ${{ secrets.EMAIL_REMETENTE }}
+          EMAIL_SENHA: ${{ secrets.EMAIL_SENHA }}
+          EMAIL_DESTINO: ${{ secrets.EMAIL_DESTINO }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          # xvfb-run + --visivel: navegador "com tela virtual", que é bloqueado menos vezes que o headless
+          xvfb-run -a python robo_imoveis.py --visivel --simultaneos 8 ${{ inputs.baseline && '--baseline' || '' }}
+
+      - name: Guardar histórico no repositório
+        if: always()
+        run: |
+          git config user.name "robo-imoveis"
+          git config user.email "robo-imoveis@users.noreply.github.com"
+          git add robo_imoveis.db resultados.csv || true
+          git diff --cached --quiet || git commit -m "Atualiza histórico $(date -u +%F)"
+          git push || true
+
+      - name: Guardar planilha e prints de diagnóstico
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultado-${{ github.run_number }}
+          path: |
+            resultados.csv
+            debug_*.png
+          if-no-files-found: ignore
+          retention-days: 30
